@@ -1,0 +1,12 @@
+rules_version = '2';
+
+// IronGrid Gym Management - Firebase Cloud Storage Security Rules
+// Profile photos & gym logos are uploaded and removed strictly via the authenticated Express backend
+// using Firebase Admin SDK with download-token URLs. Direct client reads/writes are blocked.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

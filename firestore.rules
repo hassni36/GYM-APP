@@ -1,0 +1,86 @@
+rules_version = '2';
+
+// IronGrid Gym Management - Cloud Firestore Security Rules
+// All mutations and queries are executed by the authenticated Express backend via Firebase Admin SDK
+// (which bypasses client rules with full server-side JWT + RBAC enforcement).
+// Direct client/SDK access is locked down by default.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.role == 'admin';
+    }
+
+    function isOwnerUser(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Default deny for all collections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Optional read-only client listeners when Firebase Auth custom tokens are issued
+    match /members/{memberId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.user == request.auth.uid);
+      allow write: if false;
+    }
+
+    match /membershipPackages/{pkgId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    match /membershipRecords/{recordId} {
+      allow read: if isAdmin() || (isSignedIn() && request.auth.token.memberId == resource.data.member);
+      allow write: if false;
+    }
+
+    match /payments/{paymentId} {
+      allow read: if isAdmin() || (isSignedIn() && request.auth.token.memberId == resource.data.member);
+      allow write: if false;
+    }
+
+    match /attendance/{attendanceId} {
+      allow read: if isAdmin() || (isSignedIn() && request.auth.token.memberId == resource.data.member);
+      allow write: if false;
+    }
+
+    match /workoutPlans/{planId} {
+      allow read: if isAdmin() || (isSignedIn() && request.auth.token.memberId in resource.data.assignedMembers);
+      allow write: if false;
+    }
+
+    match /dietPlans/{planId} {
+      allow read: if isAdmin() || (isSignedIn() && request.auth.token.memberId in resource.data.assignedMembers);
+      allow write: if false;
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if isAdmin() || isOwnerUser(resource.data.recipientUser);
+      allow write: if false;
+    }
+
+    match /gymSettings/{docId} {
+      allow read: if docId == 'primary';
+      allow write: if false;
+    }
+
+    // Backend-only sensitive QR, audit, and AI collections (strictly admin SDK only)
+    match /qrCredentials/{credId} {
+      allow read, write: if false;
+    }
+
+    match /qrScanLogs/{logId} {
+      allow read, write: if false;
+    }
+
+    match /aiConversations/{msgId} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,31 @@
+# Database Architecture Documentation (Firebase Cloud Firestore)
+
+All 15 primary collections (plus an atomic `counters` collection for sequential `GYM-XXXX` IDs) reside in **Firebase Cloud Firestore** and are accessed strictly by the Express backend using the **Firebase Admin SDK**.
+
+| # | Firestore Collection | Document ID Strategy | Key Fields & Relationships | Indexes & Integrity Rules |
+|---|---|---|---|---|
+| 1 | `users` | Auto ID | `name`, `email`, `phone`, `passwordHash` (`bcryptjs` salt 12), `role` (`admin \| member`), `member` -> `members`, `adminProfile` -> `admins`, `pushTokens[]`, `isActive` | Indexed on `role + isActive`, `member + isActive` |
+| 2 | `admins` | Same as `userId` | `user` -> `users`, `fullName`, `title`, `phone`, `email`, `avatarUrl`, `permissions[]` | 1:1 with admin `users` doc |
+| 3 | `members` | Auto ID | `memberCode` (atomic `GYM-1001`+), `user` -> `users`, `fullName`, `phone`, `whatsappNumber`, `whatsappConsent`, `email`, `age`, `dateOfBirth`, `gender`, `address`, `registrationDate`, `emergencyContact`, `status` (`active \| inactive`), `currentMembership` -> `membershipRecords`, `assignedWorkoutPlans[]`, `assignedDietPlans[]`, `notificationPreferences` | Indexed on `status + createdAt`; `memberCode` allocated inside Firestore `runTransaction` on `counters/memberCode` |
+| 4 | `membershipPackages` | Auto ID (or `pkg_*` defaults) | `name`, `description`, `durationDays`, `price`, `features[]`, `isDefault`, `isActive` | 4 default packages auto-seeded |
+| 5 | `membershipRecords` | Auto ID | `member` -> `members`, `package` -> `membershipPackages`, `packageName`, `durationDays`, `price`, `startDate`, `expiryDate`, `status` (`active \| frozen \| expired \| cancelled`), `frozenAt`, `frozenBy`, `freezeReason`, `frozenRemainingMs`, `frozenRemainingDays`, `totalFrozenMs`, `freezeHistory[]`, `renewedFrom` -> `membershipRecords`, `createdBy` -> `users` | Indexed on `member + createdAt`, `status + expiryDate`; created atomically with linked Payment inside `runTransaction`; manual freeze/unfreeze updates the same doc atomically without altering `payments` |
+| 6 | `payments` | Auto ID | `receiptNumber`, `member` -> `members`, `membershipRecord` -> `membershipRecords`, `totalAmount`, `paidAmount`, `remainingAmount`, `method` (`cash \| bank_transfer \| other`), `status` (`paid \| unpaid \| partially_paid \| overdue`), `paymentDate`, `dueDate`, `auditHistory[]` | Indexed on `member + paymentDate`, `status + paymentDate`; every Admin edit appends an immutable audit history entry inside `runTransaction` |
+| 7 | `attendance` | Deterministic `${memberId}_${dateKey}` | `member` -> `members`, `dateKey` (`YYYY-MM-DD`), `checkInTime`, `status` (`present`), `source` (`manual \| qr`), `verificationResult`, `qrCredentialId`, `scannerAdminId`, `markedBy` -> `users` | Deterministic doc ID + `runTransaction` guarantees zero duplicate same-day attendance records |
+| 8 | `workoutPlans` | Auto ID | `title`, `description`, `goal`, `difficulty`, `durationWeeks`, `days[].exercises[]`, `assignedMembers[]` -> `members` | Bidirectional sync with `members.assignedWorkoutPlans` |
+| 9 | `dietPlans` | Auto ID | `title`, `description`, `goal`, `dailyCaloriesTarget`, `breakfast[]`, `lunch[]`, `dinner[]`, `snacks[]`, `nutritionInstructions`, `assignedMembers[]` -> `members` | Bidirectional sync with `members.assignedDietPlans` |
+| 10 | `notifications` | Auto ID | `recipientUser` -> `users`, `recipientMember` -> `members`, `title`, `body`, `category`, `isRead`, `readAt`, `pushSent`, `pushTicketId` | Indexed on `recipientUser + createdAt`, `recipientUser + isRead` |
+| 11 | `whatsAppTemplates` | Template `key` | `key`, `name`, `metaTemplateName`, `languageCode`, `category`, `bodyText`, `variables[]`, `isApprovedMetaTemplate` | 4 default templates seeded |
+| 12 | `whatsAppLogs` | Auto ID | `batchId`, `dedupeKey`, `member` -> `members`, `recipientPhone`, `templateKey`, `renderedMessage`, `mode` (`cloud_api \| click_to_chat`), `metaMessageId`, `status` (`queued \| sent \| delivered \| read \| failed \| opened_fallback`), `consentVerified`, `statusHistory[]` | Never falsely marks `click_to_chat` as `sent` |
+| 13 | `renewalRequests` | Auto ID | `member` -> `members`, `requestType` (`renewal \| payment_confirmation`), `currentMembership`, `requestedPackage`, `payment`, `amountClaimed`, `paymentMethodNote`, `referenceNote`, `status` (`pending \| approved \| rejected`), `reviewedBy`, `reviewedAt` | Reviewed atomically inside `runTransaction`; user payment confirmation never auto-marks Paid |
+| 14 | `gymSettings` | `primary` | `singletonKey: 'primary'`, `gymName`, `logoUrl`, `address`, `phone`, `whatsappNumber`, `email`, `timings`, `currencySymbol`, `registrationEnabled`, `expiryWarningDays`, `autoMarkOverdueDays`, `notificationSettings`, `whatsappSettings` | Singleton document `gymSettings/primary` |
+| 15 | `auditLogs` | Auto ID | `actorUser` -> `users`, `actorRole`, `action`, `entityType`, `entityId`, `summary`, `metadata`, `ipAddress` | Immutable audit trail |
+| 16 | `counters` | `memberCode` | `lastNumber` | Atomic counter for `GYM-1001`+ |
+| 17 | `qrCredentials` | Random hex `jti` | `member` -> `members`, `memberCode`, `status` (`issued \| used \| superseded \| expired`), `issuedAt`, `expiresAt`, `ttlSeconds`, `usedAt`, `usedByAdmin` | Indexed on `member + status`; guarantees single-use & rotation |
+| 18 | `qrScanLogs` | Auto ID | `result` (`verified \| rejected`), `reason`, `message`, `memberId`, `memberCode`, `qrCredentialId`, `scannerAdminId`, `attendanceId`, `dateKey`, `createdAt` | Indexed on `result + createdAt`; tracks QR rejections & scan metrics |
+| 19 | `aiConversations` | Auto ID | `userId` -> `users`, `role` (`admin \| member`), `memberId`, `sender` (`user \| assistant`), `content`, `toolsUsed[]`, `provider`, `model`, `createdAt` | Indexed on `userId + role + createdAt`; backend-only strict role isolation |
+| 20 | `revokedTokens` / `rateLimits` | Token hash / Key hash | `expiresAt` / `count + resetAtMs` | Serverless JWT revocation & distributed rate limiting |
+
+## Firestore Security Rules & Indexes
+- Rules: [firestore.rules](../firestore.rules)
+- Composite Indexes: [firestore.indexes.json](../firestore.indexes.json)
+- Firebase Config: [firebase.json](../firebase.json)
